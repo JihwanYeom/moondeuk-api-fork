@@ -45,7 +45,7 @@ public class Quiz {
 
     public void editAnswer(String answer) {
         if (!Quiz.isValidAnswer(answer)){
-            throw new EmptyQuizQuestionException();
+            throw new EmptyQuizAnswerException();
         }
         this.answer = answer;
         this.updatedAt = Instant.now();
