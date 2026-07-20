@@ -1,0 +1,10 @@
+package kr.moondeuk.api.review.application;
+
+import kr.moondeuk.api.review.domain.QuizCommand;
+
+import java.util.List;
+
+public interface QuizDraftParser {
+
+    List<QuizCommand> parse(String json);
+}
