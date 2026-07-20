@@ -25,7 +25,7 @@ public class Content {
     }
 
     public boolean isValid() {
-        throw new UnsupportedOperationException("not implemented yet");
+        return this.fileSize > 0 && this.fileSize < 10;
     }
 
 }
