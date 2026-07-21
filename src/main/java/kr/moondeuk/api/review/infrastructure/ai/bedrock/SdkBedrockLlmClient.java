@@ -80,7 +80,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                 .role(ConversationRole.USER)
                 .content(
                         ContentBlock.fromDocument(DocumentBlock.builder()
-                                .format(DocumentFormat.PDF)
+                                .format(inferFormat(documentUrl))
                                 .name("study-material")
                                 .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
                                 .build()),
@@ -100,6 +100,18 @@ public class SdkBedrockLlmClient implements LlmClient {
                 .inferenceConfig(config -> config.maxTokens(maxTokens)));
 
         return extractQuizCommands(response);
+    }
+
+    // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.
+    private static DocumentFormat inferFormat(String documentUrl) {
+        String path = documentUrl.split("[?#]")[0].toLowerCase();
+        if (path.endsWith(".md")) {
+            return DocumentFormat.MD;
+        }
+        if (path.endsWith(".txt")) {
+            return DocumentFormat.TXT;
+        }
+        return DocumentFormat.PDF;
     }
 
     private List<QuizCommand> extractQuizCommands(ConverseResponse response) {

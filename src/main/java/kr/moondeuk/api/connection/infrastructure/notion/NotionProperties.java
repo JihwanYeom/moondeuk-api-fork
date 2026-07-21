@@ -1,0 +1,24 @@
+package kr.moondeuk.api.connection.infrastructure.notion;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.time.Duration;
+
+@ConfigurationProperties(prefix = "app.connection.notion")
+public record NotionProperties(
+        String clientId,
+        String clientSecret,
+        String redirectUri,
+        String apiVersion,
+        String baseUrl,
+        String appCallbackUrl,
+        Duration stateTtl
+) {
+
+    public NotionProperties {
+        apiVersion = apiVersion != null ? apiVersion : "2025-09-03";
+        baseUrl = baseUrl != null ? baseUrl : "https://api.notion.com";
+        appCallbackUrl = appCallbackUrl != null ? appCallbackUrl : "moondeuk://connections/notion";
+        stateTtl = stateTtl != null ? stateTtl : Duration.ofMinutes(10);
+    }
+}

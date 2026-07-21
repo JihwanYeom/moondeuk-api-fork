@@ -1,7 +1,9 @@
 package kr.moondeuk.api.review.infrastructure.ai.bedrock;
 
 import kr.moondeuk.api.review.infrastructure.S3.PrivateS3ContentReader;
+import kr.moondeuk.api.review.infrastructure.S3.PrivateS3ContentWriter;
 import kr.moondeuk.api.review.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.infrastructure.S3.S3ContentWriter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -48,5 +50,10 @@ public class BedrockConfig {
     @Bean
     public S3ContentReader s3ContentReader(S3Client s3Client) {
         return new PrivateS3ContentReader(s3Client);
+    }
+
+    @Bean
+    public S3ContentWriter s3ContentWriter(S3Client s3Client, @Value("${app.s3.bucket}") String bucket) {
+        return new PrivateS3ContentWriter(s3Client, bucket);
     }
 }

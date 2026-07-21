@@ -1,0 +1,354 @@
+package kr.moondeuk.api.connection.infrastructure.notion;
+
+import com.sun.net.httpserver.HttpServer;
+import kr.moondeuk.api.connection.domain.NotionObjectType;
+import kr.moondeuk.api.connection.exception.NotionApiException;
+import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.client.RestClient;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class RestClientNotionApiClientTest {
+
+    FakeNotionServer server;
+    RestClientNotionApiClient client;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        server = new FakeNotionServer();
+        NotionProperties properties = new NotionProperties(
+                "client-id", "client-secret", "https://api.moondeuk.kr/api/connections/notion/callback",
+                null, server.baseUrl(), null, Duration.ofMinutes(10));
+        RestClient restClient = RestClient.builder()
+                .baseUrl(properties.baseUrl())
+                .defaultHeader("Notion-Version", properties.apiVersion())
+                .build();
+        client = new RestClientNotionApiClient(restClient, properties);
+    }
+
+    @AfterEach
+    void tearDown() {
+        server.stop();
+    }
+
+    @Nested
+    class 코드_교환 {
+
+        @Test
+        void 코드를_교환하면_토큰과_워크스페이스_정보를_받는다() {
+            // given
+            server.enqueue("/v1/oauth/token", """
+                    {
+                      "access_token": "secret-token",
+                      "workspace_id": "ws-1",
+                      "workspace_name": "준수의 워크스페이스",
+                      "bot_id": "bot-1"
+                    }
+                    """);
+
+            // when
+            NotionWorkspaceInfo info = client.exchangeCode("auth-code-1");
+
+            // then
+            assertThat(info.accessToken()).isEqualTo("secret-token");
+            assertThat(info.workspaceId()).isEqualTo("ws-1");
+            assertThat(info.workspaceName()).isEqualTo("준수의 워크스페이스");
+            assertThat(info.botId()).isEqualTo("bot-1");
+
+            RecordedRequest request = server.lastRequest("/v1/oauth/token");
+            String expectedBasic = "Basic " + Base64.getEncoder()
+                    .encodeToString("client-id:client-secret".getBytes(StandardCharsets.UTF_8));
+            assertThat(request.authorization()).isEqualTo(expectedBasic);
+            assertThat(request.body()).contains("\"grant_type\":\"authorization_code\"");
+            assertThat(request.body()).contains("\"code\":\"auth-code-1\"");
+        }
+
+        @Test
+        void 교환이_실패하면_NotionApiException을_던진다() {
+            // given
+            server.enqueueError("/v1/oauth/token", 400, "{\"error\":\"invalid_grant\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.exchangeCode("bad-code"))
+                    .isInstanceOf(NotionApiException.class);
+        }
+    }
+
+    @Nested
+    class 전체_페이지_수집 {
+
+        @Test
+        void 커서_페이지네이션을_따라가며_전부_수집하고_parent를_매핑한다() {
+            // given - 1페이지: 루트 페이지 + 자식 페이지, 2페이지: data_source 행 페이지 + data_source
+            server.enqueue("/v1/search", """
+                    {
+                      "results": [
+                        {
+                          "object": "page", "id": "root-page",
+                          "parent": {"type": "workspace", "workspace": true},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "공부 노트"}]}}
+                        },
+                        {
+                          "object": "page", "id": "child-page",
+                          "parent": {"type": "page_id", "page_id": "root-page"},
+                          "properties": {"제목": {"type": "title", "title": [{"plain_text": "1주차"}]}}
+                        }
+                      ],
+                      "has_more": true,
+                      "next_cursor": "cursor-1"
+                    }
+                    """);
+            server.enqueue("/v1/search", """
+                    {
+                      "results": [
+                        {
+                          "object": "page", "id": "row-page",
+                          "parent": {"type": "data_source_id", "data_source_id": "ds-1", "database_id": "db-1"},
+                          "properties": {"이름": {"type": "title", "title": [{"plain_text": "행 페이지"}]}}
+                        },
+                        {
+                          "object": "data_source", "id": "ds-1",
+                          "parent": {"type": "database_id", "database_id": "db-1"},
+                          "title": [{"plain_text": "정리 표"}]
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
+            server.enqueue("/v1/databases/db-1", """
+                    {
+                      "object": "database", "id": "db-1",
+                      "parent": {"type": "page_id", "page_id": "root-page"}
+                    }
+                    """);
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("root-page", null, NotionObjectType.PAGE, "공부 노트"),
+                    new NotionPageNode("child-page", "root-page", NotionObjectType.PAGE, "1주차"),
+                    new NotionPageNode("row-page", "db-1", NotionObjectType.PAGE, "행 페이지"),
+                    new NotionPageNode("db-1", "root-page", NotionObjectType.DATABASE, "정리 표"));
+
+            assertThat(server.lastRequest("/v1/search").body()).contains("\"start_cursor\":\"cursor-1\"");
+            assertThat(server.lastRequest("/v1/search").authorization()).isEqualTo("Bearer token-1");
+        }
+
+        @Test
+        void 같은_database의_data_source가_여러_개면_하나의_DATABASE_노드로_합친다() {
+            // given
+            server.enqueue("/v1/search", """
+                    {
+                      "results": [
+                        {
+                          "object": "data_source", "id": "ds-1",
+                          "parent": {"type": "database_id", "database_id": "db-1"},
+                          "title": [{"plain_text": "소스 A"}]
+                        },
+                        {
+                          "object": "data_source", "id": "ds-2",
+                          "parent": {"type": "database_id", "database_id": "db-1"},
+                          "title": [{"plain_text": "소스 B"}]
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
+            server.enqueue("/v1/databases/db-1", """
+                    {"object": "database", "id": "db-1", "parent": {"type": "workspace", "workspace": true}}
+                    """);
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then - database 조회는 1콜만 (런 내 캐시)
+            assertThat(nodes).hasSize(1);
+            assertThat(nodes.get(0).notionPageId()).isEqualTo("db-1");
+            assertThat(nodes.get(0).objectType()).isEqualTo(NotionObjectType.DATABASE);
+            assertThat(nodes.get(0).parentId()).isNull();
+            assertThat(server.requestCount("/v1/databases/db-1")).isEqualTo(1);
+        }
+
+        @Test
+        void 노션이_401을_반환하면_NotionUnauthorizedException을_던진다() {
+            // given
+            server.enqueueError("/v1/search", 401, "{\"code\":\"unauthorized\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("revoked-token"))
+                    .isInstanceOf(NotionUnauthorizedException.class);
+        }
+
+        @Test
+        void 노션이_5xx를_반환하면_NotionApiException을_던진다() {
+            // given
+            server.enqueueError("/v1/search", 500, "{\"code\":\"internal_server_error\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class);
+        }
+    }
+
+    @Nested
+    class 검색_프록시 {
+
+        @Test
+        void query를_전달하고_첫_페이지만_반환한다() {
+            // given
+            server.enqueue("/v1/search", """
+                    {
+                      "results": [
+                        {
+                          "object": "page", "id": "found-page",
+                          "parent": {"type": "page_id", "page_id": "root-page"},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "3주차 정리"}]}}
+                        }
+                      ],
+                      "has_more": true,
+                      "next_cursor": "cursor-x"
+                    }
+                    """);
+
+            // when
+            List<NotionPageNode> nodes = client.searchPagesByQuery("token-1", "3주차");
+
+            // then - has_more=true여도 추가 요청 없음
+            assertThat(nodes).containsExactly(
+                    new NotionPageNode("found-page", "root-page", NotionObjectType.PAGE, "3주차 정리"));
+            assertThat(server.requestCount("/v1/search")).isEqualTo(1);
+            assertThat(server.lastRequest("/v1/search").body()).contains("\"query\":\"3주차\"");
+        }
+    }
+
+    @Nested
+    class 페이지_마크다운_추출 {
+
+        @Test
+        void 자식_블록을_재귀로_따라가되_child_page는_하강하지_않는다() {
+            // given
+            server.enqueue("/v1/blocks/page-1/children", """
+                    {
+                      "results": [
+                        {
+                          "id": "b1", "type": "heading_1", "has_children": false,
+                          "heading_1": {"rich_text": [{"plain_text": "제목"}]}
+                        },
+                        {
+                          "id": "b2", "type": "toggle", "has_children": true,
+                          "toggle": {"rich_text": [{"plain_text": "토글"}]}
+                        },
+                        {
+                          "id": "b3", "type": "child_page", "has_children": true,
+                          "child_page": {"title": "자식 페이지"}
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
+            server.enqueue("/v1/blocks/b2/children", """
+                    {
+                      "results": [
+                        {
+                          "id": "b2-1", "type": "paragraph", "has_children": false,
+                          "paragraph": {"rich_text": [{"plain_text": "토글 안 내용"}]}
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
+
+            // when
+            String markdown = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then - child_page(b3)의 children은 요청 자체가 없어야 한다
+            assertThat(markdown).isEqualTo("# 제목\n\n토글\n\n  토글 안 내용");
+            assertThat(server.requestCount("/v1/blocks/b3/children")).isEqualTo(0);
+        }
+    }
+
+    record RecordedRequest(String method, String path, String authorization, String body) {
+    }
+
+    static class FakeNotionServer {
+
+        private final HttpServer httpServer;
+        private final Map<String, Deque<Response>> responses = new HashMap<>();
+        private final List<RecordedRequest> requests = new ArrayList<>();
+
+        record Response(int status, String body) {
+        }
+
+        FakeNotionServer() throws IOException {
+            httpServer = HttpServer.create(new InetSocketAddress(0), 0);
+            httpServer.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                requests.add(new RecordedRequest(
+                        exchange.getRequestMethod(), path,
+                        exchange.getRequestHeaders().getFirst("Authorization"), body));
+
+                Deque<Response> queue = responses.get(path);
+                Response response = (queue == null || queue.isEmpty())
+                        ? new Response(404, "{\"code\":\"object_not_found\"}")
+                        : queue.poll();
+                byte[] bytes = response.body().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(response.status(), bytes.length);
+                exchange.getResponseBody().write(bytes);
+                exchange.close();
+            });
+            httpServer.start();
+        }
+
+        String baseUrl() {
+            return "http://localhost:" + httpServer.getAddress().getPort();
+        }
+
+        void enqueue(String path, String body) {
+            responses.computeIfAbsent(path, k -> new ArrayDeque<>()).add(new Response(200, body));
+        }
+
+        void enqueueError(String path, int status, String body) {
+            responses.computeIfAbsent(path, k -> new ArrayDeque<>()).add(new Response(status, body));
+        }
+
+        RecordedRequest lastRequest(String path) {
+            return requests.reversed().stream()
+                    .filter(r -> r.path().equals(path))
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        long requestCount(String path) {
+            return requests.stream().filter(r -> r.path().equals(path)).count();
+        }
+
+        void stop() {
+            httpServer.stop(0);
+        }
+    }
+}
