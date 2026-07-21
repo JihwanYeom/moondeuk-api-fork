@@ -1,9 +1,17 @@
 package kr.moondeuk.api.review.domain;
 
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
 import kr.moondeuk.api.review.exception.NoValidQuizException;
 import kr.moondeuk.api.review.exception.QuizNotFoundException;
 import lombok.Getter;
-import lombok.Setter;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -12,21 +20,44 @@ import java.util.Optional;
 import java.util.UUID;
 
 
+@Entity
+@Table(name = "quiz_folder")
 @Getter
 public class QuizFolder {
 
+    @Id
+    @Column(name = "folder_id")
     String id;
+
+    @Column(name = "owner_id", nullable = false)
     String ownerId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source_type", nullable = false)
     SourceType sourceType;
+
+    @Column(name = "source_id", nullable = false)
     String sourceId;
+
+    @Column(nullable = false, length = 1024)
     String name;
 
-    @Setter
+    @Column(nullable = false)
     boolean active;
 
+    @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
     Instant updatedAt;
+
+    // 폴더가 소유 측 — Quiz.folderId는 읽기 전용 매핑
+    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+    @JoinColumn(name = "folder_id")
     List<Quiz> quizzes;
+
+    protected QuizFolder() {
+    }
 
     QuizFolder(String id, String ownerId, SourceType sourceType, String sourceId,
                String name, boolean active, Instant createdAt, Instant updatedAt,
