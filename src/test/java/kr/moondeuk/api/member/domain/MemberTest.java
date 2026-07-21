@@ -1,0 +1,64 @@
+package kr.moondeuk.api.member.domain;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MemberTest {
+
+    @Nested
+    class 회원_등록 {
+
+        @Test
+        void 프로바이더_외부식별자_이메일로_회원을_생성한다() {
+            // given
+            Email email = new Email("user@example.com");
+
+            // when
+            Member member = Member.register(LoginProvider.GOOGLE, "google-sub-123", email);
+
+            // then
+            assertThat(member.getMemberId()).isNotBlank();
+            assertThat(member.getProvider()).isEqualTo(LoginProvider.GOOGLE);
+            assertThat(member.getExternalSubject()).isEqualTo("google-sub-123");
+            assertThat(member.getEmail()).isEqualTo(email);
+            assertThat(member.getCreatedAt()).isNotNull();
+        }
+
+        @Test
+        void 신규_회원은_온보딩_미완료_상태다() {
+            // when
+            Member member = Member.register(LoginProvider.GOOGLE, "google-sub-123", new Email("user@example.com"));
+
+            // then
+            assertThat(member.getOnboardCompleted()).isFalse();
+        }
+
+        @Test
+        void 회원마다_고유한_식별자가_부여된다() {
+            // when
+            Member first = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("a@example.com"));
+            Member second = Member.register(LoginProvider.GOOGLE, "sub-2", new Email("b@example.com"));
+
+            // then
+            assertThat(first.getMemberId()).isNotEqualTo(second.getMemberId());
+        }
+    }
+
+    @Nested
+    class 이메일_갱신 {
+
+        @Test
+        void 이메일을_새_값으로_갱신한다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("old@example.com"));
+
+            // when
+            member.updateEmail(new Email("new@example.com"));
+
+            // then
+            assertThat(member.getEmail()).isEqualTo(new Email("new@example.com"));
+        }
+    }
+}
