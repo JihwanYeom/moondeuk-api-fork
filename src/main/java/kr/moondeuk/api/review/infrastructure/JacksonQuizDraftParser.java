@@ -2,7 +2,7 @@ package kr.moondeuk.api.review.infrastructure;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import kr.moondeuk.api.review.application.QuizDraftParser;
+import kr.moondeuk.api.review.application.QuizCommandParser;
 import kr.moondeuk.api.review.domain.QuizCommand;
 import kr.moondeuk.api.review.exception.QuizJsonParseException;
 import org.springframework.stereotype.Component;
@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Component
-public class JacksonQuizDraftParser implements QuizDraftParser {
+public class JacksonQuizDraftParser implements QuizCommandParser {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
