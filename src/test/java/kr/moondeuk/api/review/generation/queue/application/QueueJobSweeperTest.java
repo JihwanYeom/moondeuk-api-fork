@@ -277,6 +277,96 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
         }
     }
 
+    // 번갈아 내보내면 퀴즈 생성 작업마다 큐에 하나만 서 있다 — 그 하나의 메시지를 잃으면 다음 단위도 못 서므로,
+    // 세운 지 2분이 넘도록 아무도 꺼내지 않은 단위는 큐가 바빠도 다시 낸다
+    @Nested
+    class 꺼내지_않은_단위 {
+
+        private QueueJobSweeper sweeperAt(Duration later, int inLine) {
+            return new QueueJobSweeper(sweep, windows, chunkings, chunks, batches, new ChunkCompletion(chunkings, chunks),
+                    fileCompletion, jobCompletion, queue, transactionManager,
+                    Clock.fixed(Instant.now().plus(later), ZoneOffset.UTC), new QueueMetrics(registry),
+                    QueueTestSupport.releaser(fairRelease, queue, inLine), fairRelease);
+        }
+
+        // w-0 은 전사 큐에 세웠고 w-1 은 큐 밖에서 기다린다. 전사 큐에는 다른 퀴즈 생성 작업의 메시지가 있어 바쁘다
+        private void 창_하나를_세운다() {
+            chunkings.startWindows("c-1", 2, GenerationChunking.Status.TRANSCRIBING);
+            windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0"),
+                    GenerationWindow.pending("w-1", "job-1", "file-1", 1, 6, 10, "k1")));
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 1);
+            queue.publish(GenerationQueues.TRANSCRIBE_WINDOW, new QueueMessage("job-other", "file-9", "w-9").toJson());
+        }
+
+        @Test
+        void 세운_지_2분이_넘도록_꺼내지_않은_단위는_큐가_바빠도_메시지를_다시_낸다() {
+            // given
+            창_하나를_세운다();
+
+            // when
+            sweeperAt(QueueJobSweeper.UNPICKED.plusMinutes(1), 1).sweep();
+
+            // then — 세운 단위만 다시 내고, 큐 밖 단위는 그대로 기다린다. 재발행 횟수는 세지 않는다
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).containsExactly(new QueueMessage("job-1", "file-1", "w-0"));
+            assertThat(windows.findById("w-1").orElseThrow().publishedAt()).isNull();
+            assertThat(registry.get("quiz.generation.queue.republished")
+                    .tag("stage", GenerationQueues.TRANSCRIBE_WINDOW + "-unpicked").counter().count()).isEqualTo(1);
+            assertThat(registry.find("quiz.generation.queue.republished").tag("stage", GenerationQueues.TRANSCRIBE_WINDOW)
+                    .counter()).isNull();
+        }
+
+        @Test
+        void 세운_지_2분이_안_된_단위는_다시_내지_않는다() {
+            // given
+            창_하나를_세운다();
+
+            // when
+            sweeperAt(QueueJobSweeper.UNPICKED.minusSeconds(30), 1).sweep();
+
+            // then
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
+        }
+
+        @Test
+        void 워커가_꺼내_처리_중인_단위는_다시_내지_않는다() {
+            // given — w-0 을 꺼냈고 그 자리에 w-1 이 섰다가 그것도 꺼냈다
+            창_하나를_세운다();
+            fairRelease.markStarted(Stage.TRANSCRIBE, "w-0");
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 1);
+            fairRelease.markStarted(Stage.TRANSCRIBE, "w-1");
+
+            // when
+            sweeperAt(QueueJobSweeper.UNPICKED.plusMinutes(1), 1).sweep();
+
+            // then — 처리 중인 단위는 단계 기준(전사 6분, 큐가 바쁘면 30분)을 따른다
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
+        }
+
+        @Test
+        void 세운_지_10분이_넘은_단위는_단계_기준에_맡긴다() {
+            // given
+            창_하나를_세운다();
+
+            // when — 큐가 바빠 단계 기준은 30분이다
+            sweeperAt(QueueJobSweeper.UNPICKED_WINDOW.plusMinutes(1), 1).sweep();
+
+            // then
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
+        }
+
+        @Test
+        void 번갈아_내보내기를_끈_상태에서는_다시_내지_않는다() {
+            // given — 단위를 한꺼번에 세우면 뒤쪽 단위는 큐에서 오래 기다리는 게 정상이다
+            창_하나를_세운다();
+
+            // when
+            sweeperAt(QueueJobSweeper.UNPICKED.plusMinutes(1), 0).sweep();
+
+            // then
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).extracting(QueueMessage::unitId).doesNotContain("w-0");
+        }
+    }
+
     @Nested
     class 포기 {
 

@@ -35,6 +35,7 @@ import lombok.extern.slf4j.Slf4j;
 // 재발행·포기 수는 다시 낸 큐 이름을 stage 로 세고, 끝에 RUNNING 큐 잡 수를 게이지로 올린다(DEV-695).
 // 번갈아 내보내는 단계(FairReleaser — 파일 준비·전사·개념·생성·필터)마다, 큐 밖에서 기다리는 단위가 남은 퀴즈 생성 작업은 내보내기 규칙을
 // 다시 부른다 — 워커가 단위를 꺼내고 다음 단위를 세우기 전에 죽으면 끊긴다. 큐 밖 단위는 정체로 보지 않는다(QueueSweepRepository).
+// 큐에 세웠는데 UNPICKED 동안 아무도 꺼내지 않은 단위는 큐 적체와 상관없이 메시지를 다시 낸다 — 하나를 잃으면 다음 단위가 못 선다.
 // 모든 청크가 끝났는데 마무리가 안 된 파일, 마무리 선점 뒤 멈춘 파일, 모든 파일이 끝났는데 RUNNING 인 잡은 마무리를 다시 부른다.
 @Slf4j
 @Component
@@ -55,6 +56,13 @@ public class QueueJobSweeper {
     // 원래 큐에 메시지가 남아 있을 때의 정체 기준(DEV-695) — 큐가 밀려 차례를 기다리는 단위를 유실로 오판해 같은 LLM 을 두 번 부르지 않게.
     // 큐가 계속 바빠도 메시지를 정말 잃은 단위가 영영 묻히지 않도록 이 시간이 지나면 다시 낸다
     static final Duration BUSY_QUEUE_THRESHOLD = Duration.ofMinutes(30);
+
+    // 큐에 세웠는데 이 시간 동안 아무도 꺼내지 않은 단위는 메시지를 잃은 것으로 보고 다시 낸다 — 큐가 바빠도 기다리지 않는다.
+    // 번갈아 내보내면 퀴즈 생성 작업마다 큐에 하나만 서 있어 정상이라면 금방 꺼내지고(dev 전사 큐 최대 24초), 그 하나를 잃으면
+    // 다음 단위도 못 서서 그 작업의 단계가 통째로 멈춘다. 메시지가 살아 있었다면 중복이지만 워커가 행 상태로 흡수한다
+    static final Duration UNPICKED = Duration.ofMinutes(2);
+    // 세운 지 이 시간이 넘은 단위는 빠른 재발행을 그만두고 단계 기준에 맡긴다 — 큐가 정말 밀린 때 중복을 계속 쌓지 않게
+    static final Duration UNPICKED_WINDOW = Duration.ofMinutes(10);
 
     private final QueueSweepRepository sweep;
     private final GenerationWindowRepository windows;
@@ -103,6 +111,7 @@ public class QueueJobSweeper {
         section("생성·필터", this::sweepBatches);
         // 멈춘 단위를 포기해 자리가 난 작업도 같은 주기에 이어지도록 정체 단계들 뒤에 둔다
         section("끊긴 내보내기", this::sweepHeld);
+        section("꺼내지 않은 단위", this::sweepUnpicked);
         section("파일 마무리", this::sweepFinalizing);
         section("잡 마무리", this::sweepJobs);
         section("활성 잡 수", () -> metrics.activeJobs(sweep.countRunningJobs()));
@@ -139,6 +148,27 @@ public class QueueJobSweeper {
                     log.warn("끊긴 내보내기를 이음 [stage={}, job={}, released={}]", stage, jobId, released);
                     metrics.republished(FairReleaser.queueOf(stage) + "-release");
                 }
+            }
+        }
+    }
+
+    // 세운 지 UNPICKED 가 넘도록 꺼내지 않은 단위의 메시지를 다시 낸다. 단계 기준(republish)과 달리 큐 적체를 보지 않고
+    // 재발행 횟수도 세지 않는다 — 그래서 포기는 하지 않고, UNPICKED_WINDOW 가 지나면 단계 기준이 이어받는다
+    private void sweepUnpicked() {
+        if (!releaser.limited()) {
+            return;
+        }
+        for (Stage stage : Stage.values()) {
+            for (FairReleaseRepository.Unit unit : fairRelease.unpicked(stage, before(UNPICKED), before(UNPICKED_WINDOW),
+                    LIMIT)) {
+                QueueWorkerContext.run(unit.jobId(), unit.fileId(), unit.id(), () -> {
+                    if (fairRelease.claimUnpicked(stage, unit.id(), before(UNPICKED))) {
+                        log.warn("꺼내지 않은 단위 재발행 [stage={}, id={}, job={}, file={}]", stage, unit.id(),
+                                unit.jobId(), unit.fileId());
+                        metrics.republished(FairReleaser.queueOf(stage) + "-unpicked");
+                        releaser.publish(stage, unit);
+                    }
+                });
             }
         }
     }

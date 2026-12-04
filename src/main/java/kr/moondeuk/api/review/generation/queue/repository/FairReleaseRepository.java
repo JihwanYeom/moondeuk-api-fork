@@ -148,6 +148,32 @@ public class FairReleaseRepository {
         return rows.stream().map(Object::toString).toList();
     }
 
+    // 큐에 세웠다고 적었는데 오래 아무도 꺼내지 않은 단위 — 메시지를 잃었을 수 있다. 세운 지 얼마 안 된 단위만 본다
+    // (publishedAfter 이후에 세운 것) — 그보다 오래된 단위는 정체 감시의 단계 기준이 맡는다
+    @SuppressWarnings("unchecked")
+    public List<Unit> unpicked(Stage stage, Instant idleBefore, Instant publishedAfter, int limit) {
+        List<Object[]> rows = entityManager.createNativeQuery("SELECT " + stage.idColumn + ", job_id, file_id FROM "
+                        + stage.table + " WHERE " + stage.inLine() + " AND updated_at < :idleBefore AND "
+                        + stage.published + " >= :publishedAfter ORDER BY updated_at LIMIT :limit")
+                .setParameter("idleBefore", idleBefore)
+                .setParameter("publishedAfter", publishedAfter)
+                .setParameter("limit", limit)
+                .getResultList();
+        return rows.stream().map(FairReleaseRepository::toUnit).toList();
+    }
+
+    // 꺼내지 않은 단위의 메시지를 다시 낼 자격을 선점한다 — updated_at 조건부라 태스크가 여럿이어도 한 번만 이기고,
+    // 다음 재발행은 지금부터 다시 잰다. 재발행 횟수(republish_count)는 올리지 않는다 — 처리하다 멈춘 게 아니라 못 받은 것이다
+    @Transactional
+    public boolean claimUnpicked(Stage stage, String id, Instant idleBefore) {
+        return entityManager.createNativeQuery("UPDATE " + stage.table + " SET updated_at = :now WHERE " + stage.idColumn
+                        + " = :id AND " + stage.inLine() + " AND updated_at < :idleBefore")
+                .setParameter("now", Instant.now())
+                .setParameter("id", id)
+                .setParameter("idleBefore", idleBefore)
+                .executeUpdate() == 1;
+    }
+
     private static Unit toUnit(Object[] row) {
         return new Unit(row[0].toString(), row[1].toString(), row[2].toString());
     }
