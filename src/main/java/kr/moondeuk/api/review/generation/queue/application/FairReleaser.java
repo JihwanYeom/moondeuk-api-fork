@@ -71,7 +71,12 @@ public class FairReleaser {
         release(stage, jobId);
     }
 
-    private void publish(Stage stage, Unit unit) {
+    // 퀴즈 생성 작업마다 큐에 세우는 수를 묶고 있는가 — 끈 상태(0)면 단위가 큐에서 오래 기다리는 게 정상이다
+    boolean limited() {
+        return inLine > 0;
+    }
+
+    void publish(Stage stage, Unit unit) {
         QueueMessage message = stage == Stage.PREPARE ? QueueMessage.ofFile(unit.jobId(), unit.fileId())
                 : new QueueMessage(unit.jobId(), unit.fileId(), unit.id());
         taskQueue.publish(queueOf(stage), message.toJson());

@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.queue.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Nested;
@@ -132,6 +133,48 @@ class FairReleaseRepositoryTest extends AbstractPersistenceTest {
 
             // then
             assertThat(jobs).contains("job-1");
+        }
+    }
+
+    @Nested
+    class 꺼내지_않은_단위 {
+
+        @Test
+        void 세웠는데_오래_꺼내지_않은_단위만_찾고_선점은_한_번만_이긴다() {
+            // given — w-0 은 꺼냈고 w-1 은 세운 채 그대로, w-2 는 큐 밖
+            windows.insertAll(List.of(window("w-0", 0), window("w-1", 1), window("w-2", 2)));
+            repository.release(Stage.TRANSCRIBE, "job-1", 1);
+            repository.markStarted(Stage.TRANSCRIBE, "w-0");
+            repository.release(Stage.TRANSCRIBE, "job-1", 1);
+            Instant later = Instant.now().plusSeconds(180);
+            Instant idleBefore = later.minusSeconds(120);
+            Instant publishedAfter = later.minusSeconds(600);
+
+            // when
+            List<Unit> found = repository.unpicked(Stage.TRANSCRIBE, idleBefore, publishedAfter, 1000);
+            boolean claimed = repository.claimUnpicked(Stage.TRANSCRIBE, "w-1", Instant.now().plusSeconds(1));
+            boolean claimedAgain = repository.claimUnpicked(Stage.TRANSCRIBE, "w-1", Instant.now().minusSeconds(60));
+
+            // then — 선점하면 그때부터 다시 잰다
+            assertThat(found).filteredOn(unit -> "job-1".equals(unit.jobId())).extracting(Unit::id).containsExactly("w-1");
+            assertThat(claimed).isTrue();
+            assertThat(claimedAgain).isFalse();
+            assertThat(repository.claimUnpicked(Stage.TRANSCRIBE, "w-0", later)).isFalse();
+            assertThat(repository.claimUnpicked(Stage.TRANSCRIBE, "w-2", later)).isFalse();
+        }
+
+        @Test
+        void 세운_지_오래된_단위는_찾지_않는다() {
+            // given
+            windows.insertAll(List.of(window("w-0", 0)));
+            repository.release(Stage.TRANSCRIBE, "job-1", 1);
+            Instant later = Instant.now().plusSeconds(660);
+
+            // when — 세운 시각이 10분 창 밖
+            List<Unit> found = repository.unpicked(Stage.TRANSCRIBE, later.minusSeconds(120), later.minusSeconds(600), 1000);
+
+            // then
+            assertThat(found).filteredOn(unit -> "job-1".equals(unit.jobId())).isEmpty();
         }
     }
 
