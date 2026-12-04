@@ -1,0 +1,103 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.1.0'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'kr.moondeuk'
+version = '0.0.1-SNAPSHOT'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+ext {
+	set('springAiVersion', "2.0.0")
+}
+
+dependencies {
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	implementation 'io.micrometer:micrometer-registry-prometheus'
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	// @Valid 요청 검증 - springdoc 전이 의존성에 기대지 않도록 직접 선언
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.ai:spring-ai-starter-model-bedrock-converse'
+	// OpenAI RestClient 전송(DEV-647) — bedrock-converse 전이로도 들어오지만 직접 쓰므로 명시. 버전은 Boot BOM 관리
+	implementation 'org.apache.httpcomponents.client5:httpclient5'
+	// OpenAI 커넥션 풀 게이지(ConnPoolMeters) — Micrometer 의 hc5 바인더는 deprecated 이고 이 모듈이 대체재
+	implementation 'org.apache.httpcomponents.client5:httpclient5-observation'
+	implementation 'software.amazon.awssdk:s3'
+	implementation 'software.amazon.awssdk:bedrockruntime'
+	implementation 'software.amazon.awssdk:sqs'
+	implementation 'io.github.open-spaced-repetition:fsrs:1.0.0'
+	implementation 'com.posthog.java:posthog:1.1.1'
+	// FCM HTTP v1 OAuth2 (DEV-528) — 서비스 계정 토큰 발급만 쓴다(firebase-admin 전체는 과함). 버전 고정.
+	implementation 'com.google.auth:google-auth-library-oauth2-http:1.30.0'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'
+	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	implementation 'net.logstash.logback:logstash-logback-encoder:8.1'
+	// Loki 직접 push 어펜더(모니터링 3단계). 2.0.x = Logback 1.5.x 호환(2.1.0은 1.6 전용).
+	implementation 'com.github.loki4j:loki-logback-appender:2.0.3'
+	// JDK 기본 ImageIO는 WebP를 못 읽는다 — 노션 이미지 축소(ImageFitter)에 필요. 순수 자바 SPI 자동 등록.
+	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
+	// PDF 분할 실험(DEV-423) — 페이지 텍스트 추출·페이지 단위 부분 PDF 생성. 재현성 위해 버전 고정.
+	implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+	// 스캔 PDF 이미지 코덱(DEV-557) — pdfbox가 라이선스 문제로 미동봉하는 JPEG2000·JBIG2 디코더. 없으면 해당 이미지가 백지로 렌더된다.
+	implementation 'com.github.jai-imageio:jai-imageio-jpeg2000:1.4.0'
+	implementation 'org.apache.pdfbox:jbig2-imageio:3.0.4'
+	// 오피스 문서 텍스트 추출(DEV-475) — docx는 poi-ooxml, 구형 doc은 poi-scratchpad. 토큰 계산·빈 문서 판정에만 쓴다. 버전 고정.
+	implementation 'org.apache.poi:poi-ooxml:5.5.1'
+	implementation 'org.apache.poi:poi-scratchpad:5.5.1'
+	// LLM 입력 토큰 로컬 근사(cl100k_base 토크나이저, DEV-438) — 전이 의존성에 기대지 않도록 직접 선언·버전 고정.
+	implementation 'com.knuddels:jtokkit:1.1.0'
+	implementation 'org.springframework.boot:spring-boot-micrometer-tracing-brave'
+	implementation 'io.micrometer:micrometer-tracing-bridge-brave'
+	implementation 'io.opentelemetry:opentelemetry-sdk'
+	implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+	implementation 'io.sentry:sentry-spring-boot-4-starter:8.51.0'
+	implementation 'io.sentry:sentry-logback:8.51.0'
+	// DB 쿼리를 트랜잭션 span으로 쪼개 개별 쿼리 지연·N+1을 Sentry에서 보이게 한다.
+	// p6spy 기반: DataSourceP6SpyWrapper 가 HikariDataSource 를 P6DataSource 로 감싸고,
+	// sentry-jdbc 가 ServiceLoader 로 등록한 SentryJdbcEventListener 가 활성 트랜잭션에만 span 을 붙인다.
+	implementation 'io.sentry:sentry-jdbc:8.51.0'
+	compileOnly 'org.projectlombok:lombok'
+	runtimeOnly 'com.mysql:mysql-connector-j'
+	runtimeOnly 'org.flywaydb:flyway-mysql'
+	annotationProcessor 'org.projectlombok:lombok'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
+	testImplementation 'org.testcontainers:testcontainers-mysql'
+	testImplementation 'io.opentelemetry:opentelemetry-sdk-testing'
+	testCompileOnly 'org.projectlombok:lombok'
+	testRuntimeOnly 'com.h2database:h2'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testAnnotationProcessor 'org.projectlombok:lombok'
+}
+
+dependencyManagement {
+	imports {
+		mavenBom "org.springframework.ai:spring-ai-bom:${springAiVersion}"
+		mavenBom "software.amazon.awssdk:bom:2.41.22"
+	}
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+// 실행 가능한 fat jar(bootJar)만 산출한다. plain jar 는 배포에 불필요하고,
+// `gradle build` 시 build/libs 에 *.jar 가 두 개 생겨 런타임 이미지의 COPY 를 모호하게 만든다.
+tasks.named('jar') {
+	enabled = false
+}
