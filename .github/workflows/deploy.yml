@@ -9,7 +9,7 @@
 #   빌드     : 모든 PR과 develop/main 푸시, workflow_dispatch에서 실행. gradlew build(컴파일·테스트·bootJar).
 #              AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
 #   배포     : develop/main 푸시에서만. 같은 러너의 build/libs jar 를 쓴다.
-#              main    → moondeuk-prod: 본인 계정(AWS_ACCOUNT_ID) 단일 서버(EC2 t4g.small, arm64).
+#              main    → moondeuk-prod: 단일 서버(EC2 t4g.small, arm64).
 #                        런타임 이미지를 만들어 ECR push 후 SSM 으로 서버의 deploy.sh 를 실행한다 (2026-11-28 계정 이전).
 #              develop → dev: 집의 라즈베리파이(devlab)에서 돈다 (2026-11-29, 구 계정 종료).
 #                        jar 와 Dockerfile.runtime 을 SSH 로 파이에 보내면 파이가 이미지를 만들어 배포한다
@@ -21,7 +21,7 @@
 # 거부되어 배포가 멈춘다 (DEV-458: 8·9월 연속 발생). 한 잡에서 이어 돌리면 아티팩트를 아예 쓰지 않는다.
 # 대신 배포 단계만 재실행할 수는 없다 — "Re-run failed jobs"는 빌드부터 다시 돈다(캐시 덕에 수 분).
 #
-# 자격(dev): 레포 시크릿 DEV_DEPLOY_SSH_KEY — 파이의 배포 전용 계정(deploy-user) 키. 그 키로는 "deploy <태그>" 만 실행되고
+# 자격(dev): 레포 시크릿 DEV_DEPLOY_SSH_KEY — 파이의 배포 전용 계정 키. 그 키로는 "deploy <태그>" 만 실행되고
 # 셸·포트 전달은 막혀 있다(authorized_keys 강제 명령). 호스트 키는 DEV_DEPLOY_KNOWN_HOSTS 로 고정한다.
 # 자격(prod): GitHub OIDC → moondeuk-github-deploy-prod 롤 assume. 액세스 키 없음.
 # 롤 신뢰 정책이 브랜치까지 고정돼 있어 다른 브랜치·PR·포크에서는 assume 자체가 거부된다.
@@ -50,8 +50,8 @@ env:
   AWS_REGION: ap-northeast-2
   # prod 단일 서버 (moondeuk-infra envs/prod-ec2 의 terraform output: instance_id · config_bucket).
   # 배포 롤은 이 인스턴스에만 ssm:SendCommand 할 수 있다 — 서버를 새로 만들면 여기도 바꿀 것.
-  PROD_INSTANCE_ID: PROD_INSTANCE_ID
-  PROD_CONFIG_BUCKET: PROD_CONFIG_BUCKET
+  PROD_INSTANCE_ID: ${{ vars.PROD_INSTANCE_ID }}
+  PROD_CONFIG_BUCKET: ${{ vars.PROD_CONFIG_BUCKET }}
 
 jobs:
   build:
@@ -100,7 +100,8 @@ jobs:
           fi
           DEPLOY=false
           DEPLOY_DEV=false
-          if [ "$NEEDED" = "true" ] && [ "${{ github.event_name }}" = "push" ]; then
+          # 배포는 저장소 변수 DEPLOY_ENABLED=true 인 저장소에서만 한다 (공개 사본에서는 빌드·테스트만 돈다).
+          if [ "$NEEDED" = "true" ] && [ "${{ github.event_name }}" = "push" ] && [ "${{ vars.DEPLOY_ENABLED }}" = "true" ]; then
             case "${{ github.ref_name }}" in
               main)    DEPLOY=true ;;
               develop) DEPLOY_DEV=true ;;
@@ -176,7 +177,7 @@ jobs:
         run: |
           # prod 는 본인 계정 단일 서버(arm64). dev 는 아래 "Deploy (dev — 파이)" 단계가 따로 한다.
           case "${{ github.ref_name }}" in
-            main)    ENV=prod; ACCOUNT=AWS_ACCOUNT_ID; PLATFORM=linux/arm64
+            main)    ENV=prod; ACCOUNT=${{ vars.AWS_ACCOUNT_ID }}; PLATFORM=linux/arm64
                      SMOKE_URL=https://api.moondeuk.kr/actuator/health ;;
             *) echo "unsupported branch"; exit 1 ;;
           esac
@@ -282,10 +283,10 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/dev_known_hosts
           ls -l build/libs/
           tar cf - Dockerfile.runtime Dockerfile.runtime.dockerignore build/libs/*.jar \
-            | ssh -i ~/.ssh/dev_deploy -p DEV_DEPLOY_PORT -o IdentitiesOnly=yes -o BatchMode=yes \
+            | ssh -i ~/.ssh/dev_deploy -p "${{ vars.DEV_DEPLOY_PORT }}" -o IdentitiesOnly=yes -o BatchMode=yes \
                   -o UserKnownHostsFile="$HOME/.ssh/dev_known_hosts" -o StrictHostKeyChecking=yes \
                   -o ConnectTimeout=20 -o ServerAliveInterval=30 \
-                  DEV_DEPLOY_TARGET "deploy $TAG"
+                  "${{ vars.DEV_DEPLOY_TARGET }}" "deploy $TAG"
           rm -f ~/.ssh/dev_deploy
           echo "배포 완료: $TAG"
 
