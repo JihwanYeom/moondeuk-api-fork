@@ -7,7 +7,7 @@ stdout JSON Lines (dev 프로파일만 텍스트). 필드: `@timestamp`, `level`
 
 ## 조회
 
-로컬: `docker/README.md`의 모니터링 스택 절 참조. 운영·dev: 파이의 Grafana — Tailscale 연결 후 `http://grafana.moondeuk.kr:3000`, Loki 에서 `{job="moondeuk-api", env="prod"}`(dev 는 `env="dev"`). 구성은 moondeuk-infra `ops/pi-monitoring`.
+로컬: `docker/README.md`의 모니터링 스택 절 참조. 운영·dev: Grafana의 Loki 에서 `{job="moondeuk-api", env="prod"}`(dev 는 `env="dev"`).
 요청 하나 추적: 응답 헤더 `X-Trace-Id` 값으로 `{...} | json | traceId="..."`.
 
 ## 작성 규칙 (코드 리뷰 체크 항목)
